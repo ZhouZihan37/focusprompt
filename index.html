@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FocusPrompt · 单点聚焦智能语音提词器</title>
+  <meta name="description" content="专为自然直视镜头设计的开源语音跟读提词器，支持中文拼音模糊对齐、离线声控、动作提示标签（如[翻PPT]）、定点短语零扫视模式，适合大学生期末作业录视频、课程Pre答辩与口播录制。" />
+  <meta property="og:title" content="FocusPrompt · 单点聚焦智能语音提词器" />
+  <meta property="og:description" content="只看同一个点自然读稿！内置拼音模糊语音跟读、离线声控、动作标签跳过与小窗贴边模式，免安装开箱即用。" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23080a0f'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='5'/%3E%3Ccircle cx='32' cy='32' r='8' fill='%2338bdf8'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Camera Alignment Anchor Dot (right below top webcam lens) -->
+  <div id="cameraAnchor" class="camera-anchor" title="将此红点对齐到你的电脑摄像头正下方，即可自然直视镜头">
+    <span class="camera-dot"></span>
+    <span class="camera-label">摄像头对齐点</span>
+  </div>
+
+  <!-- Top Toolbar -->
+  <header id="topBar" class="top-bar">
+    <div class="bar-left">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">◉</span>
+        <span class="brand-name">FocusPrompt</span>
+      </div>
+
+      <!-- Display Mode Switcher -->
+      <div class="segmented" role="tablist" aria-label="显示模式">
+        <button id="modeScrollBtn" class="seg-btn active" data-display-mode="scroll" title="窄栏居中，随朗读平滑滚动，始终锁在单一焦点线上">
+          单点滚动
+        </button>
+        <button id="modePhraseBtn" class="seg-btn" data-display-mode="phrase" title="将短语固定在同一个中心点原地切换，眼球几乎零位移">
+          定点短语
+        </button>
+      </div>
+
+      <!-- Tracking Engine Switcher -->
+      <div class="segmented" role="tablist" aria-label="跟读引擎">
+        <button class="seg-btn active" data-engine="asr" title="实时语音识别，根据你说出的文字精准对齐进度">
+          🎙️ 语音跟读
+        </button>
+        <button class="seg-btn" data-engine="vad" title="100%离线：检测到说话即按语速滚动，停顿立即暂停">
+          🔊 声控节奏
+        </button>
+        <button class="seg-btn" data-engine="auto" title="无需麦克风，按设定语速平滑自动滚动">
+          ⏱️ 匀速提词
+        </button>
+      </div>
+    </div>
+
+    <div class="bar-right">
+      <button id="btnStartStop" class="btn btn-primary" title="开始 / 暂停 (快捷键: Space)">
+        <span class="btn-dot"></span>
+        <span id="startStopLabel">开始跟读</span>
+      </button>
+      <button id="btnEdit" class="btn btn-ghost" title="输入或编辑提词文稿 (快捷键: E)">
+        ✎ 编辑文稿
+      </button>
+      <button id="btnSettings" class="btn btn-ghost" title="调整字号、窄栏宽度、焦点位置、镜像等">
+        ⚙ 参数
+      </button>
+      <button id="btnCleanMode" class="btn btn-icon" title="纯净录制模式：隐藏上下工具栏 (快捷键: H)">
+        👁
+      </button>
+      <button id="btnFullscreen" class="btn btn-icon" title="全屏切换 (快捷键: F)">
+        ⛶
+      </button>
+    </div>
+  </header>
+
+  <!-- Subtle Floating Exit Button in Clean Mode -->
+  <button id="btnExitClean" class="exit-clean-pill hidden" title="退出纯净模式 (快捷键: H 或 Esc)">
+    显示控制栏 (H)
+  </button>
+
+  <!-- Diagnostic / Tip Banner (shown only on warnings like mic denied or Chrome network error) -->
+  <div id="alertBanner" class="alert-banner hidden" role="status">
+    <span id="alertText"></span>
+    <div class="alert-actions">
+      <button id="btnFallbackVad" class="btn-mini hidden">切换离线声控模式</button>
+      <button id="btnDismissAlert" class="btn-mini-close" aria-label="关闭提示">✕</button>
+    </div>
+  </div>
+
+  <!-- Main Prompter Stage -->
+  <main id="stage" class="stage" tabindex="0">
+    <!-- Focal Line Overlay (Guides eye to lock onto ONE fixed point) -->
+    <div id="focalGuide" class="focal-guide" aria-hidden="true">
+      <div class="focal-rail">
+        <span class="focal-arrow focal-arrow-left">▸</span>
+        <div class="focal-band"></div>
+        <span class="focal-arrow focal-arrow-right">◂</span>
+      </div>
+    </div>
+
+    <!-- Mode A: Fixed-Focal-Line Smooth Scroll Container -->
+    <section id="scrollViewport" class="scroll-viewport" aria-label="单点聚焦滚动提词区">
+      <div id="scrollTrack" class="scroll-track">
+        <div id="scriptContent" class="script-content"></div>
+      </div>
+      <!-- Top & bottom gradient masks to keep visual attention glued to the focal point -->
+      <div class="vignette-top" aria-hidden="true"></div>
+      <div class="vignette-bottom" aria-hidden="true"></div>
+    </section>
+
+    <!-- Mode B: Fixed-Point Phrase / RSVP-Lite Container -->
+    <section id="phraseViewport" class="phrase-viewport hidden" aria-label="定点短语提词区">
+      <div id="phraseCard" class="phrase-card">
+        <div id="phrasePrev" class="phrase-prev" aria-hidden="true"></div>
+        <div id="phraseCurrent" class="phrase-current"></div>
+        <div class="phrase-progress-bar">
+          <div id="phraseProgressFill" class="phrase-progress-fill"></div>
+        </div>
+        <div id="phraseNext" class="phrase-next"></div>
+      </div>
+    </section>
+
+    <!-- Recording 3-2-1 Countdown Overlay -->
+    <div id="countdownOverlay" class="countdown-overlay hidden" title="点击或按空格跳过倒计时">
+      <div class="countdown-ring">
+        <span id="countdownNum" class="countdown-num">3</span>
+      </div>
+      <div class="countdown-tip">请直视摄像头 · 准备开始（点击跳过）</div>
+    </div>
+
+    <!-- Finished Overlay Badge -->
+    <div id="finishedBadge" class="finished-badge hidden">
+      <span>🎉 文稿已全部读完</span>
+      <button id="btnRestartFromBadge" class="btn btn-primary btn-sm">回到开头重读 (R)</button>
+    </div>
+  </main>
+
+  <!-- Bottom Live Status & Control Dock -->
+  <footer id="bottomDock" class="bottom-dock">
+    <!-- Clickable Progress Scrub Bar -->
+    <div id="progressBarWrap" class="progress-bar-wrap" title="点击或拖动跳转到文稿任意位置">
+      <div id="progressBarFill" class="progress-bar-fill"></div>
+      <div id="progressBarThumb" class="progress-bar-thumb"></div>
+    </div>
+
+    <div class="dock-inner">
+      <div class="dock-left">
+        <!-- Live Mic Energy Meter -->
+        <div class="mic-meter" title="麦克风实时音量">
+          <div id="micBar1" class="mic-bar"></div>
+          <div id="micBar2" class="mic-bar"></div>
+          <div id="micBar3" class="mic-bar"></div>
+          <div id="micBar4" class="mic-bar"></div>
+        </div>
+        <span id="statusBadge" class="status-badge">待机</span>
+        <div id="liveTranscript" class="live-transcript" title="实时语音识别内容">
+          点击「开始跟读」或按空格键开始，眼睛只需看着焦点线自然朗读
+        </div>
+      </div>
+
+      <div class="dock-right">
+        <div class="stat-group">
+          <span id="statProgress" class="stat-item">0 / 0 字</span>
+          <span class="stat-sep">·</span>
+          <span id="statSpeed" class="stat-item">-- 字/分</span>
+          <span class="stat-sep">·</span>
+          <span id="statEta" class="stat-item">预计 0:00</span>
+        </div>
+
+        <div class="dock-actions">
+          <button id="btnStepBack" class="btn-dock" title="后退一句 (↑)">↑</button>
+          <button id="btnStepForward" class="btn-dock" title="前进一句 (↓)">↓</button>
+          <button id="btnReset" class="btn-dock" title="回到开头 (R)">↺ 重置</button>
+          <button id="btnMirror" class="btn-dock" title="水平镜像翻转，适配实体分光镜提词器 (M)">⇄ 镜像</button>
+          <button id="btnSimulator" class="btn-dock" title="无需麦克风，模拟语音流测试跟读效果">🧪 模拟测试</button>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Script Editor Drawer -->
+  <aside id="editorDrawer" class="drawer hidden" aria-label="编辑提词文稿">
+    <div class="drawer-header">
+      <div>
+        <h2>编辑提词文稿</h2>
+        <p class="drawer-sub">粘贴或输入你要读的文字，点击提词区任意字可随时从该处开始</p>
+      </div>
+      <button id="btnCloseEditor" class="btn-close" aria-label="关闭">✕</button>
+    </div>
+
+    <div class="editor-presets">
+      <span class="preset-label">场景模板：</span>
+      <button class="chip" data-preset="assignment">🎓 期末作业汇报</button>
+      <button class="chip" data-preset="defense">📊 小组展示/答辩</button>
+      <button class="chip" data-preset="bilingual">🌐 英语/双语 Pre</button>
+      <button class="chip" data-preset="video">🎬 短视频口播</button>
+      <label class="chip chip-upload" for="fileImportInput">📂 导入 TXT/MD</label>
+      <input id="fileImportInput" type="file" accept=".txt,.md,.srt" class="hidden" />
+    </div>
+
+    <div class="editor-cues">
+      <span class="preset-label">插入动作提示（朗读时自动跳过）：</span>
+      <button class="chip chip-cue" data-insert-cue="[翻PPT]">+ [翻PPT]</button>
+      <button class="chip chip-cue" data-insert-cue="[微笑]">+ [微笑]</button>
+      <button class="chip chip-cue" data-insert-cue="[停顿2秒]">+ [停顿2秒]</button>
+      <button class="chip chip-cue" data-insert-cue="[切换演示]">+ [切换演示]</button>
+      <button class="chip chip-cue" data-insert-cue="[强调]">+ [强调]</button>
+    </div>
+
+    <textarea
+      id="scriptTextarea"
+      class="script-textarea"
+      placeholder="在这里输入或粘贴你的演讲稿、口播稿或视频脚本……&#10;&#10;小贴士：正常使用逗号、句号和换行即可，系统会自动按意群切分并精准跟随你的朗读。"
+      spellcheck="false"
+    ></textarea>
+
+    <div class="drawer-footer">
+      <div id="editorStats" class="editor-stats">0 字 · 预计 0:00</div>
+      <div class="drawer-footer-btns">
+        <button id="btnClearScript" class="btn btn-ghost btn-sm">清空</button>
+        <button id="btnApplyScript" class="btn btn-primary">应用文稿并开始准备</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Settings Drawer -->
+  <aside id="settingsDrawer" class="drawer drawer-narrow hidden" aria-label="提词器参数设置">
+    <div class="drawer-header">
+      <div>
+        <h2>提词与跟读参数</h2>
+        <p class="drawer-sub">所有调整实时生效并自动保存</p>
+      </div>
+      <button id="btnCloseSettings" class="btn-close" aria-label="关闭">✕</button>
+    </div>
+
+    <div class="settings-body">
+      <div class="setting-group">
+        <div class="setting-title">视觉聚焦（防扫视核心）</div>
+
+        <label class="setting-row">
+          <div class="setting-label">
+            <span>文字大小</span>
+            <span id="valFontSize" class="setting-val">40px</span>
+          </div>
+          <input id="optFontSize" type="range" min="24" max="72" step="2" value="40" />
+        </label>
+
+        <label class="setting-row">
+          <div class="setting-label">
+            <span>窄栏宽度 <em class="hint-tag">推荐 300-440px 防扫视</em></span>
+            <span id="valColumnWidth" class="setting-val">380px</span>
+          </div>
+          <input id="optColumnWidth" type="range" min="220" max="780" step="20" value="380" />
+        </label>
+
+        <label class="setting-row">
+          <div class="setting-label">
+            <span>焦点线垂直位置（距顶部）</span>
+            <span id="valFocalTop" class="setting-val">26%</span>
+          </div>
+          <input id="optFocalTop" type="range" min="12" max="50" step="1" value="26" />
+        </label>
+
+        <label class="setting-row">
+          <div class="setting-label">
+            <span>行距</span>
+            <span id="valLineHeight" class="setting-val">1.75</span>
+          </div>
+          <input id="optLineHeight" type="range" min="1.35" max="2.4" step="0.05" value="1.75" />
+        </label>
+
+        <label class="setting-row">
+          <div class="setting-label">
+            <span>定点短语每屏字数</span>
+            <span id="valPhraseUnits" class="setting-val">10 字</span>
+          </div>
+          <input id="optPhraseUnits" type="range" min="6" max="15" step="1" value="10" />
+        </label>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-title">语音识别与跟读行为</div>
+
+        <label class="setting-row">
+          <div class="setting-label">
+            <span>识别语言</span>
+          </div>
+          <select id="optLang" class="select-input">
+            <option value="zh-CN">中文（普通话 · 兼容中英混读）</option>
+            <option value="zh-TW">中文（繁体）</option>
+            <option value="zh-HK">粤语（香港）</option>
+            <option value="en-US">English (US)</option>
+          </select>
+        </label>
+
+        <label class="setting-row">
+          <div class="setting-label">
+            <span>预读提前量 <em class="hint-tag">焦点提前托住即将读的字</em></span>
+            <span id="valLookahead" class="setting-val">2 字</span>
+          </div>
+          <input id="optLookahead" type="range" min="0" max="6" step="1" value="2" />
+        </label>
+
+        <label class="setting-row setting-toggle">
+          <span>开始前 3 秒准备倒计时（方便录屏裁剪开头）</span>
+          <input id="optCountdown" type="checkbox" checked />
+        </label>
+
+        <label class="setting-row setting-toggle">
+          <span>允许回读重来（念错重读时自动退回）</span>
+          <input id="optAllowBacktrack" type="checkbox" />
+        </label>
+
+        <label class="setting-row setting-toggle">
+          <span>显示顶部「摄像头对齐点」</span>
+          <input id="optShowCameraAnchor" type="checkbox" checked />
+        </label>
+
+        <label class="setting-row setting-toggle">
+          <span>显示焦点辅助线与左右箭头</span>
+          <input id="optShowFocalGuide" type="checkbox" checked />
+        </label>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-title">声控节奏 / 匀速滚动参数</div>
+
+        <label class="setting-row">
+          <div class="setting-label">
+            <span>目标语速</span>
+            <span id="valWpm" class="setting-val">220 字/分</span>
+          </div>
+          <input id="optWpm" type="range" min="90" max="380" step="10" value="220" />
+        </label>
+
+        <label class="setting-row">
+          <div class="setting-label">
+            <span>声控麦克风灵敏度（仅声控模式）</span>
+            <span id="valVadThreshold" class="setting-val">中</span>
+          </div>
+          <input id="optVadThreshold" type="range" min="1" max="10" step="1" value="4" />
+        </label>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-title">镜像翻转（实体分光镜提词器）</div>
+        <div class="mirror-row">
+          <button class="chip active" data-mirror="none">正常</button>
+          <button class="chip" data-mirror="h">水平镜像</button>
+          <button class="chip" data-mirror="v">垂直镜像</button>
+          <button class="chip" data-mirror="hv">双向镜像</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-title">快捷键速查</div>
+        <div class="shortcut-grid">
+          <span><kbd>Space</kbd> 开始 / 暂停</span>
+          <span><kbd>↑</kbd> <kbd>↓</kbd> 后退 / 前进</span>
+          <span><kbd>R</kbd> 回到开头</span>
+          <span><kbd>E</kbd> 编辑文稿</span>
+          <span><kbd>H</kbd> 纯净模式</span>
+          <span><kbd>M</kbd> 镜像翻转</span>
+          <span><kbd>F</kbd> 全屏</span>
+          <span><kbd>点击任意字</kbd> 立即跳转</span>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Speech Simulator Floating Panel (for mic-free testing / rehearsal) -->
+  <div id="simulatorPanel" class="simulator-panel hidden" aria-label="语音跟读模拟器">
+    <div class="sim-header">
+      <span>🧪 语音识别模拟测试（无需麦克风）</span>
+      <button id="btnCloseSim" class="btn-close-sm" aria-label="关闭">✕</button>
+    </div>
+    <p class="sim-desc">
+      直接测试真实语音对齐引擎：可点击「自动模拟朗读」（会随机注入同音错别字和停顿），或手动输入你读出的文字。
+    </p>
+    <div class="sim-controls">
+      <button id="btnSimAutoPlay" class="btn btn-primary btn-sm">▶ 自动模拟朗读</button>
+      <button id="btnSimWithNoise" class="btn btn-ghost btn-sm">模拟含同音错字朗读</button>
+      <button id="btnSimPause" class="btn btn-ghost btn-sm">暂停模拟</button>
+    </div>
+    <div class="sim-input-row">
+      <input id="simManualInput" type="text" placeholder="或直接输入模拟识别到的词句并回车，例如：大家好欢迎来到..." />
+      <button id="btnSimSend" class="btn btn-ghost btn-sm">发送</button>
+    </div>
+  </div>
+
+  <!-- Backdrop for drawers -->
+  <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+
+  <script src="./pinyin.js"></script>
+  <script src="./tracker.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
